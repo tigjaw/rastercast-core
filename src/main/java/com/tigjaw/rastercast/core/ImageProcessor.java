@@ -126,6 +126,42 @@ public final class ImageProcessor {
                 int targetH = Math.min(maxH, Math.max(1, (int) Math.round(sourceHeight * scale)));
                 return new Dimension(targetW, targetH);
             }
+            case MAX_EDGE: {
+                int longest = Math.max(sourceWidth, sourceHeight);
+                double scale = (double) spec.maxEdge() / longest;
+                if (!spec.allowUpscale() && scale >= 1.0) {
+                    return new Dimension(sourceWidth, sourceHeight);
+                }
+                int targetW = Math.min(spec.maxEdge(), Math.max(1, (int) Math.round(sourceWidth * scale)));
+                int targetH = Math.min(spec.maxEdge(), Math.max(1, (int) Math.round(sourceHeight * scale)));
+                return new Dimension(targetW, targetH);
+            }
+            case MAX_WIDTH: {
+                double scale = (double) spec.maxWidth() / sourceWidth;
+                if (!spec.allowUpscale() && scale >= 1.0) {
+                    return new Dimension(sourceWidth, sourceHeight);
+                }
+                long rawH = Math.max(1L, Math.round(sourceHeight * scale));
+                if (rawH > ResizeSpec.MAX_DIMENSION) {
+                    throw new IllegalArgumentException(
+                            "Scaled dimensions " + spec.maxWidth() + "x" + rawH
+                                    + " exceed maximum supported size of " + ResizeSpec.MAX_DIMENSION);
+                }
+                return new Dimension(spec.maxWidth(), (int) rawH);
+            }
+            case MAX_HEIGHT: {
+                double scale = (double) spec.maxHeight() / sourceHeight;
+                if (!spec.allowUpscale() && scale >= 1.0) {
+                    return new Dimension(sourceWidth, sourceHeight);
+                }
+                long rawW = Math.max(1L, Math.round(sourceWidth * scale));
+                if (rawW > ResizeSpec.MAX_DIMENSION) {
+                    throw new IllegalArgumentException(
+                            "Scaled dimensions " + rawW + "x" + spec.maxHeight()
+                                    + " exceed maximum supported size of " + ResizeSpec.MAX_DIMENSION);
+                }
+                return new Dimension((int) rawW, spec.maxHeight());
+            }
             case PERCENTAGE: {
                 int percent = spec.percentage();
                 if (percent == 100 || (percent > 100 && !spec.allowUpscale())) {

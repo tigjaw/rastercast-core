@@ -156,12 +156,69 @@ public final class ImageProcessorTest {
         assertEquals(new Dimension(300, 150),
                 ImageProcessor.computeTargetDimensions(300, 150, ResizeSpec.percentage(100)), "100% unchanged");
         assertEquals(new Dimension(300, 150),
-                ImageProcessor.computeTargetDimensions(300, 150, ResizeSpec.percentage(200, false)), "200% no upscale");
+                ImageProcessor.computeTargetDimensions(300, 150, ResizeSpec.percentage(200, false)), "200% explicit no upscale");
         assertEquals(new Dimension(600, 300),
-                ImageProcessor.computeTargetDimensions(300, 150, ResizeSpec.percentage(200, true)), "200% upscale");
+                ImageProcessor.computeTargetDimensions(300, 150, ResizeSpec.percentage(200, true)), "200% explicit upscale");
+        assertTrue(ResizeSpec.percentage(150).allowUpscale(), "1-arg percentage(150) defaults allowUpscale=true");
+        assertTrue(ResizeSpec.percentage(150).isActive(), "1-arg percentage(150) is active");
+        assertEquals(new Dimension(450, 225),
+                ImageProcessor.computeTargetDimensions(300, 150, ResizeSpec.percentage(150)), "150% default upscales");
         assertThrows(IllegalArgumentException.class,
                 () -> ImageProcessor.computeTargetDimensions(10000, 10000, ResizeSpec.percentage(200, true)),
                 "exceeds MAX_DIMENSION rejected");
+
+        // MAX_EDGE
+        assertTrue(ResizeSpec.maxEdge(1920).isActive(), "MAX_EDGE is active");
+        assertEquals(new Dimension(1920, 1080),
+                ImageProcessor.computeTargetDimensions(3840, 2160, ResizeSpec.maxEdge(1920)), "MAX_EDGE landscape");
+        assertEquals(new Dimension(1536, 1920),
+                ImageProcessor.computeTargetDimensions(2160, 2700, ResizeSpec.maxEdge(1920)), "MAX_EDGE portrait");
+        assertEquals(new Dimension(400, 200),
+                ImageProcessor.computeTargetDimensions(400, 200, ResizeSpec.maxEdge(1000, false)), "MAX_EDGE no upscale");
+        assertEquals(new Dimension(1000, 500),
+                ImageProcessor.computeTargetDimensions(400, 200, ResizeSpec.maxEdge(1000, true)), "MAX_EDGE upscale");
+        assertEquals(ResizeSpec.maxEdge(1920, false), ResizeSpec.maxEdge(1920), "MAX_EDGE equals");
+        assertEquals(ResizeSpec.maxEdge(1920, false).hashCode(), ResizeSpec.maxEdge(1920).hashCode(), "MAX_EDGE hashCode");
+        assertThrows(IllegalArgumentException.class, () -> ResizeSpec.maxEdge(0), "maxEdge < 1 rejected");
+        assertThrows(IllegalArgumentException.class, () -> ResizeSpec.maxEdge(20000), "maxEdge > max rejected");
+
+        // MAX_WIDTH
+        assertTrue(ResizeSpec.maxWidth(800).isActive(), "MAX_WIDTH is active");
+        assertEquals(new Dimension(800, 400),
+                ImageProcessor.computeTargetDimensions(1600, 800, ResizeSpec.maxWidth(800)), "MAX_WIDTH landscape");
+        assertEquals(new Dimension(800, 1600),
+                ImageProcessor.computeTargetDimensions(1000, 2000, ResizeSpec.maxWidth(800)), "MAX_WIDTH portrait");
+        assertEquals(new Dimension(400, 200),
+                ImageProcessor.computeTargetDimensions(400, 200, ResizeSpec.maxWidth(800, false)), "MAX_WIDTH no upscale");
+        assertEquals(new Dimension(800, 400),
+                ImageProcessor.computeTargetDimensions(400, 200, ResizeSpec.maxWidth(800, true)), "MAX_WIDTH upscale");
+        assertThrows(IllegalArgumentException.class,
+                () -> ImageProcessor.computeTargetDimensions(100, 10000, ResizeSpec.maxWidth(500, true)),
+                "MAX_WIDTH overflow > MAX_DIMENSION rejected");
+        assertThrows(IllegalArgumentException.class, () -> ResizeSpec.maxWidth(0), "maxWidth factory < 1 rejected");
+
+        // MAX_HEIGHT
+        assertTrue(ResizeSpec.maxHeight(600).isActive(), "MAX_HEIGHT is active");
+        assertEquals(new Dimension(1200, 600),
+                ImageProcessor.computeTargetDimensions(2400, 1200, ResizeSpec.maxHeight(600)), "MAX_HEIGHT landscape");
+        assertEquals(new Dimension(300, 600),
+                ImageProcessor.computeTargetDimensions(600, 1200, ResizeSpec.maxHeight(600)), "MAX_HEIGHT portrait");
+        assertEquals(new Dimension(400, 200),
+                ImageProcessor.computeTargetDimensions(400, 200, ResizeSpec.maxHeight(600, false)), "MAX_HEIGHT no upscale");
+        assertEquals(new Dimension(1200, 600),
+                ImageProcessor.computeTargetDimensions(400, 200, ResizeSpec.maxHeight(600, true)), "MAX_HEIGHT upscale");
+        assertThrows(IllegalArgumentException.class,
+                () -> ImageProcessor.computeTargetDimensions(10000, 100, ResizeSpec.maxHeight(500, true)),
+                "MAX_HEIGHT overflow > MAX_DIMENSION rejected");
+        assertThrows(IllegalArgumentException.class, () -> ResizeSpec.maxHeight(20000), "maxHeight factory > max rejected");
+
+        // Enum descriptions non-blank
+        for (ResizeMode m : ResizeMode.values()) {
+            assertTrue(m.description() != null && !m.description().isBlank(), "ResizeMode description: " + m);
+        }
+        for (IconMaskShape s : IconMaskShape.values()) {
+            assertTrue(s.description() != null && !s.description().isBlank(), "IconMaskShape description: " + s);
+        }
 
         BufferedImage img = TestAssert.createTestRgbaImage(200, 100, Color.BLUE);
         assertTrue(ImageProcessor.resize(img, ResizeSpec.none()) == img, "NONE returns same instance");

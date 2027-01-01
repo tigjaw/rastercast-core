@@ -541,6 +541,26 @@ public final class RasterCastConversionTest {
             BufferedImage icoFitImg = RasterCast.read(icoFits.outputPath());
             assertEquals(128, icoFitImg.getWidth(), "ICO fit width");
             assertEquals(64, icoFitImg.getHeight(), "ICO fit height");
+
+            // Mixed landscape + portrait batch with MAX_EDGE
+            Path landscape = tempDir.resolve("land.png");
+            Path portrait = tempDir.resolve("port.png");
+            ImageIO.write(TestAssert.createSolidRgbImage(800, 400, Color.BLUE), "png", landscape.toFile());
+            ImageIO.write(TestAssert.createSolidRgbImage(300, 600, Color.GREEN), "png", portrait.toFile());
+            Path maxEdgeDir = tempDir.resolve("max-edge");
+            BatchConversionResult edgeBatch = RasterCast.convertBatch(
+                    List.of(landscape, portrait),
+                    ConversionOptions.builder(ImageFormat.PNG)
+                            .outputDirectory(maxEdgeDir)
+                            .resizeSpec(ResizeSpec.maxEdge(400))
+                            .build());
+            assertEquals(2, edgeBatch.convertedCount(), "MAX_EDGE mixed batch converted");
+            BufferedImage landOut = RasterCast.read(maxEdgeDir.resolve("land.png"));
+            BufferedImage portOut = RasterCast.read(maxEdgeDir.resolve("port.png"));
+            assertEquals(400, landOut.getWidth(), "MAX_EDGE landscape width");
+            assertEquals(200, landOut.getHeight(), "MAX_EDGE landscape height");
+            assertEquals(200, portOut.getWidth(), "MAX_EDGE portrait width");
+            assertEquals(400, portOut.getHeight(), "MAX_EDGE portrait height");
         } finally {
             TestAssert.deleteRecursively(tempDir);
         }
