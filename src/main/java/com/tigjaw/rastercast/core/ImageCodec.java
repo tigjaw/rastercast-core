@@ -8,9 +8,14 @@ import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Objects;
+import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 
 /**
  * Package-private low-level image I/O facade coordinating {@link ImageIO} and RasterCast's
@@ -45,6 +50,14 @@ final class ImageCodec {
     }
 
     static void writeAtomic(BufferedImage image, ImageFormat format, Path output) throws IOException {
+        writeAtomic(image, format, output, ConversionOptions.DEFAULT_COMPRESSION_QUALITY);
+    }
+
+    static void writeAtomic(
+            BufferedImage image,
+            ImageFormat format,
+            Path output,
+            float compressionQuality) throws IOException {
         Objects.requireNonNull(image, "image must not be null");
         Objects.requireNonNull(format, "format must not be null");
         Objects.requireNonNull(output, "output must not be null");
@@ -63,21 +76,66 @@ final class ImageCodec {
 
         Path tempFile = Files.createTempFile(targetDir, ".rastercast-", "." + format.primaryExtension());
         try {
-            String writerName = format.imageIoName();
-            boolean written;
-            try {
-                written = ImageIO.write(image, writerName, tempFile.toFile());
-            } catch (RuntimeException ex) {
-                throw new IOException("Failed to encode image as " + format.displayName(), ex);
-            }
-            if (!written) {
-                throw new IOException("No ImageIO writer available for format " + format.displayName());
+            if (format.supportsCompressionQuality()) {
+                writeWithQuality(image, format, tempFile, compressionQuality);
+            } else {
+                String writerName = format.imageIoName();
+                boolean written;
+                try {
+                    written = ImageIO.write(image, writerName, tempFile.toFile());
+                } catch (RuntimeException ex) {
+                    throw new IOException("Failed to encode image as " + format.displayName(), ex);
+                }
+                if (!written) {
+                    throw new IOException("No ImageIO writer available for format " + format.displayName());
+                }
             }
 
             verifyNonEmpty(tempFile, format.displayName());
             moveReplacing(tempFile, normalizedOutput);
         } finally {
             safeDeleteTemp(tempFile);
+        }
+    }
+
+    private static void writeWithQuality(
+            BufferedImage image,
+            ImageFormat format,
+            Path tempFile,
+            float compressionQuality) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName(format.imageIoName());
+        if (!writers.hasNext()) {
+            throw new IOException("No ImageIO writer available for format " + format.displayName());
+        }
+
+        ImageWriter writer = writers.next();
+        try {
+            try (ImageOutputStream ios = ImageIO.createImageOutputStream(tempFile.toFile())) {
+                if (ios == null) {
+                    throw new IOException("Unable to create ImageOutputStream for " + format.displayName());
+                }
+                writer.setOutput(ios);
+                ImageWriteParam param = writer.getDefaultWriteParam();
+                if (param.canWriteCompressed()) {
+                    param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                    if (param.getCompressionType() == null) {
+                        String[] types = param.getCompressionTypes();
+                        if (types != null && types.length > 0) {
+                            param.setCompressionType(types[0]);
+                        }
+                    }
+                    float clamped = Math.max(
+                            ConversionOptions.MIN_COMPRESSION_QUALITY,
+                            Math.min(ConversionOptions.MAX_COMPRESSION_QUALITY, compressionQuality));
+                    param.setCompressionQuality(clamped);
+                }
+                writer.write(null, new IIOImage(image, null, null), param);
+                ios.flush();
+            } catch (RuntimeException ex) {
+                throw new IOException("Failed to encode image as " + format.displayName(), ex);
+            }
+        } finally {
+            writer.dispose();
         }
     }
 

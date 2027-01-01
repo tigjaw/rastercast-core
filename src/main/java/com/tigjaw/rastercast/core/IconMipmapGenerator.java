@@ -57,7 +57,16 @@ public final class IconMipmapGenerator {
      * size order from a square {@code croppedSquare} image.
      */
     public static List<BufferedImage> generateMipmaps(BufferedImage croppedSquare) {
+        return generateMipmaps(croppedSquare, IconMaskSpec.none());
+    }
+
+    /**
+     * Generates a non-upscaled list of {@link BufferedImage#TYPE_INT_ARGB} mipmaps in ascending
+     * size order from a square {@code croppedSquare} image, applying {@code maskSpec} per mipmap.
+     */
+    public static List<BufferedImage> generateMipmaps(BufferedImage croppedSquare, IconMaskSpec maskSpec) {
         Objects.requireNonNull(croppedSquare, "croppedSquare must not be null");
+        IconMaskSpec effectiveMask = maskSpec != null ? maskSpec : IconMaskSpec.none();
         int width = croppedSquare.getWidth();
         int height = croppedSquare.getHeight();
         if (width <= 0 || height <= 0 || width != height) {
@@ -68,11 +77,7 @@ public final class IconMipmapGenerator {
         List<Integer> targetSizes = targetSizesFor(width);
         List<BufferedImage> mipmaps = new ArrayList<>(targetSizes.size());
         for (int size : targetSizes) {
-            if (size == width) {
-                mipmaps.add(ImageProcessor.toArgb(croppedSquare));
-            } else {
-                mipmaps.add(ImageProcessor.resize(croppedSquare, size, size));
-            }
+            mipmaps.add(ImageProcessor.renderMaskedIcon(croppedSquare, size, effectiveMask));
         }
         return List.copyOf(mipmaps);
     }

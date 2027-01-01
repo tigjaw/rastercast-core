@@ -72,7 +72,7 @@ final class IconLibraryWriter {
                 // Stream one full-resolution source image at a time to keep heap bounded
                 BufferedImage source = ImageCodec.read(sourcePath);
                 BufferedImage cropped = IconMipmapGenerator.cropForIcon(source, spec.cropBounds());
-                List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(cropped);
+                List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(cropped, spec.maskSpec());
                 List<IcoFrameEncoder.EncodedFrame> encodedFrames = IcoFrameEncoder.encodeFrames(mipmaps);
 
                 int[] frameIds = new int[encodedFrames.size()];

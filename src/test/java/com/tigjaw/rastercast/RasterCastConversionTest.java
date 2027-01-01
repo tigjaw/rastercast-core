@@ -14,6 +14,7 @@ import com.tigjaw.rastercast.core.ConversionStatus;
 import com.tigjaw.rastercast.core.IcoOversizePolicy;
 import com.tigjaw.rastercast.core.ImageFormat;
 import com.tigjaw.rastercast.core.RasterCast;
+import com.tigjaw.rastercast.core.ResizeSpec;
 import java.awt.Color;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
@@ -47,6 +48,9 @@ public final class RasterCastConversionTest {
         testAliasExtensions();
         testRelativeNullParentPathResolution();
         testCooperativeBatchCancellation();
+        testResizeAndIcoInteraction();
+        testJpgCompressionQualityAndValidation();
+        testInPlaceTransformationSafetyMatrix();
     }
 
     private void testFullSixBySixConversionMatrix() throws Exception {
@@ -485,6 +489,214 @@ public final class RasterCastConversionTest {
             assertEquals(3, batch.cancelledCount(), "Remaining 3 items marked cancelled");
             assertTrue(Files.exists(tempDir.resolve("img_0.bmp")), "First output written");
             assertFalse(Files.exists(tempDir.resolve("img_1.bmp")), "Cancelled item did not write output");
+        } finally {
+            TestAssert.deleteRecursively(tempDir);
+        }
+    }
+
+    private void testResizeAndIcoInteraction() throws Exception {
+        Path tempDir = TestAssert.createTempDir("resize-ico");
+        try {
+            Path src = tempDir.resolve("wide.png");
+            ImageIO.write(TestAssert.createTestRgbaImage(800, 400, new Color(40, 120, 210)), "png", src.toFile());
+
+            // Resize to PNG
+            ConversionResult pngRes = RasterCast.convert(
+                    src,
+                    ConversionOptions.builder(ImageFormat.PNG)
+                            .resizeSpec(ResizeSpec.fitWithin(200, 200))
+                            .build());
+            assertEquals(ConversionStatus.CONVERTED, pngRes.status(), "Resized PNG converted");
+            assertTrue(pngRes.message().contains("resized from 800x400 to 200x100"),
+                    "Message includes resize note: " + pngRes.message());
+            BufferedImage pngOut = RasterCast.read(pngRes.outputPath());
+            assertEquals(200, pngOut.getWidth(), "Resized PNG width");
+            assertEquals(100, pngOut.getHeight(), "Resized PNG height");
+
+            // Resize to ICO (still oversized after 50% -> 400x200 -> scaled to 256x128 for ICO)
+            ConversionResult icoScaled = RasterCast.convert(
+                    src,
+                    ConversionOptions.builder(ImageFormat.ICO)
+                            .resizeSpec(ResizeSpec.percentage(50))
+                            .icoOversizePolicy(IcoOversizePolicy.SCALE_DOWN_TO_FIT)
+                            .build());
+            assertEquals(ConversionStatus.CONVERTED, icoScaled.status(), "Resized + ICO scale converted");
+            assertTrue(icoScaled.message().contains("resized from 800x400 to 400x200"),
+                    "Message notes user resize: " + icoScaled.message());
+            assertTrue(icoScaled.message().contains("256x128"),
+                    "Message notes ICO cap: " + icoScaled.message());
+            BufferedImage icoOut = RasterCast.read(icoScaled.outputPath());
+            assertEquals(256, icoOut.getWidth(), "ICO capped width");
+            assertEquals(128, icoOut.getHeight(), "ICO capped height");
+
+            // Resize to fit within ICO limit passes REJECT policy
+            ConversionResult icoFits = RasterCast.convert(
+                    src,
+                    ConversionOptions.builder(ImageFormat.ICO)
+                            .outputDirectory(tempDir.resolve("ico-fit"))
+                            .resizeSpec(ResizeSpec.fitWithin(128, 128))
+                            .icoOversizePolicy(IcoOversizePolicy.REJECT)
+                            .build());
+            assertEquals(ConversionStatus.CONVERTED, icoFits.status(), "Resized to 128x64 passes ICO REJECT");
+            BufferedImage icoFitImg = RasterCast.read(icoFits.outputPath());
+            assertEquals(128, icoFitImg.getWidth(), "ICO fit width");
+            assertEquals(64, icoFitImg.getHeight(), "ICO fit height");
+        } finally {
+            TestAssert.deleteRecursively(tempDir);
+        }
+    }
+
+    private void testJpgCompressionQualityAndValidation() throws Exception {
+        Path tempDir = TestAssert.createTempDir("jpg-quality");
+        try {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ConversionOptions.builder(ImageFormat.JPG).compressionQuality(0.05f),
+                    "quality 0.05 rejected");
+            assertThrows(IllegalArgumentException.class,
+                    () -> ConversionOptions.builder(ImageFormat.JPG).compressionQuality(1.05f),
+                    "quality 1.05 rejected");
+            assertThrows(IllegalArgumentException.class,
+                    () -> ConversionOptions.builder(ImageFormat.JPG).compressionQuality(Float.NaN),
+                    "quality NaN rejected");
+            assertThrows(IllegalArgumentException.class,
+                    () -> ConversionOptions.builder(ImageFormat.JPG).compressionQuality(Float.POSITIVE_INFINITY),
+                    "quality Infinity rejected");
+
+            // Create a textured/noisy image so JPEG quality makes a huge deterministic size difference
+            BufferedImage img = new BufferedImage(256, 256, BufferedImage.TYPE_INT_RGB);
+            for (int y = 0; y < 256; y++) {
+                for (int x = 0; x < 256; x++) {
+                    int r = (x * 37 + y * 17) & 0xFF;
+                    int g = (x * 13 ^ y * 53) & 0xFF;
+                    int b = ((x + y) * 29) & 0xFF;
+                    img.setRGB(x, y, (r << 16) | (g << 8) | b);
+                }
+            }
+            Path srcPng = tempDir.resolve("texture.png");
+            ImageIO.write(img, "png", srcPng.toFile());
+
+            Path lowDir = tempDir.resolve("low");
+            Path highDir = tempDir.resolve("high");
+            ConversionResult lowRes = RasterCast.convert(
+                    srcPng,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .outputDirectory(lowDir)
+                            .compressionQuality(0.15f)
+                            .build());
+            ConversionResult highRes = RasterCast.convert(
+                    srcPng,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .outputDirectory(highDir)
+                            .compressionQuality(0.98f)
+                            .build());
+
+            assertEquals(ConversionStatus.CONVERTED, lowRes.status(), "Low-quality JPG converted");
+            assertEquals(ConversionStatus.CONVERTED, highRes.status(), "High-quality JPG converted");
+            assertTrue(lowRes.message().contains("quality 15%"), "Message includes quality 15%");
+            assertTrue(highRes.message().contains("quality 98%"), "Message includes quality 98%");
+
+            long lowSize = Files.size(lowRes.outputPath());
+            long highSize = Files.size(highRes.outputPath());
+            assertTrue(lowSize < highSize, "quality 0.15 (" + lowSize + ") < quality 0.98 (" + highSize + ")");
+
+            BufferedImage lowDecoded = RasterCast.read(lowRes.outputPath());
+            assertEquals(256, lowDecoded.getWidth(), "Decoded width exact");
+            assertEquals(256, lowDecoded.getHeight(), "Decoded height exact");
+
+            try (var stream = Files.list(lowDir)) {
+                assertEquals(0L, stream.filter(p -> p.getFileName().toString().startsWith(".rastercast-")).count(),
+                        "No leftover temp files in lowDir");
+            }
+            try (var stream = Files.list(highDir)) {
+                assertEquals(0L, stream.filter(p -> p.getFileName().toString().startsWith(".rastercast-")).count(),
+                        "No leftover temp files in highDir");
+            }
+        } finally {
+            TestAssert.deleteRecursively(tempDir);
+        }
+    }
+
+    private void testInPlaceTransformationSafetyMatrix() throws Exception {
+        Path tempDir = TestAssert.createTempDir("inplace-transform");
+        try {
+            Path photo = tempDir.resolve("photo.jpg");
+            ImageIO.write(TestAssert.createSolidRgbImage(400, 300, new Color(30, 100, 180)), "jpg", photo.toFile());
+            byte[] originalBytes = Files.readAllBytes(photo);
+
+            // 1. Default JPG -> JPG skips
+            ConversionResult defSkip = RasterCast.convert(photo, ImageFormat.JPG);
+            assertEquals(ConversionStatus.SKIPPED, defSkip.status(), "Default JPG->JPG skipped");
+
+            // 2. FIT_WITHIN already fits -> skips
+            ConversionResult fitsSkip = RasterCast.convert(
+                    photo,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .resizeSpec(ResizeSpec.fitWithin(800, 800))
+                            .conflictPolicy(ConflictPolicy.RENAME_UNIQUE)
+                            .build());
+            assertEquals(ConversionStatus.SKIPPED, fitsSkip.status(), "Already-fits JPG->JPG skipped");
+            assertTrue(fitsSkip.message().contains("Already fits within target dimensions"),
+                    "Accurate already-fits message: " + fitsSkip.message());
+
+            // 3. FIT_WITHIN + OVERWRITE MUST STILL SKIP (never overwrite source in place)
+            ConversionResult overwriteSkip = RasterCast.convert(
+                    photo,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .resizeSpec(ResizeSpec.fitWithin(200, 200))
+                            .conflictPolicy(ConflictPolicy.OVERWRITE)
+                            .build());
+            assertEquals(ConversionStatus.SKIPPED, overwriteSkip.status(), "In-place OVERWRITE skipped");
+            assertTrue(Arrays.equals(originalBytes, Files.readAllBytes(photo)), "Original untouched under OVERWRITE");
+
+            // 4. FIT_WITHIN + RENAME_UNIQUE converts to photo (1).jpg
+            ConversionResult renameResize = RasterCast.convert(
+                    photo,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .resizeSpec(ResizeSpec.fitWithin(200, 200))
+                            .conflictPolicy(ConflictPolicy.RENAME_UNIQUE)
+                            .build());
+            assertEquals(ConversionStatus.CONVERTED, renameResize.status(), "In-place resize RENAME_UNIQUE converts");
+            assertEquals(tempDir.resolve("photo (1).jpg"), renameResize.outputPath(), "Unique sibling path");
+            BufferedImage resizedOut = RasterCast.read(renameResize.outputPath());
+            assertEquals(200, resizedOut.getWidth(), "Resized output width");
+            assertEquals(150, resizedOut.getHeight(), "Resized output height");
+            assertTrue(Arrays.equals(originalBytes, Files.readAllBytes(photo)), "Original preserved");
+
+            // 5. Explicit JPG quality + RENAME_UNIQUE converts to photo (2).jpg
+            ConversionResult qualityRename = RasterCast.convert(
+                    photo,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .compressionQuality(0.40f)
+                            .conflictPolicy(ConflictPolicy.RENAME_UNIQUE)
+                            .build());
+            assertEquals(ConversionStatus.CONVERTED, qualityRename.status(), "In-place quality re-encode converts");
+            assertEquals(tempDir.resolve("photo (2).jpg"), qualityRename.outputPath(), "Next unique sibling path");
+
+            // 6. PNG -> PNG with compressionQuality(0.50f) MUST skip (PNG ignores lossy quality)
+            Path png = tempDir.resolve("graphic.png");
+            ImageIO.write(TestAssert.createSolidRgbImage(100, 100, Color.MAGENTA), "png", png.toFile());
+            ConversionResult pngQualitySkip = RasterCast.convert(
+                    png,
+                    ConversionOptions.builder(ImageFormat.PNG)
+                            .compressionQuality(0.50f)
+                            .conflictPolicy(ConflictPolicy.RENAME_UNIQUE)
+                            .build());
+            assertEquals(ConversionStatus.SKIPPED, pngQualitySkip.status(), "PNG->PNG with JPG quality skips");
+
+            // 7. FIT_WITHIN + deleteOriginals(true) + RENAME_UNIQUE converts & deletes original
+            Path delSrc = tempDir.resolve("shrinkme.jpg");
+            ImageIO.write(TestAssert.createSolidRgbImage(300, 300, Color.CYAN), "jpg", delSrc.toFile());
+            ConversionResult delRes = RasterCast.convert(
+                    delSrc,
+                    ConversionOptions.builder(ImageFormat.JPG)
+                            .resizeSpec(ResizeSpec.fitWithin(150, 150))
+                            .conflictPolicy(ConflictPolicy.RENAME_UNIQUE)
+                            .deleteOriginals(true)
+                            .build());
+            assertEquals(ConversionStatus.CONVERTED, delRes.status(), "In-place resize + delete converts");
+            assertTrue(delRes.originalDeleted(), "Original deleted after verified sibling write");
+            assertFalse(Files.exists(delSrc), "Original file removed");
+            assertTrue(Files.exists(tempDir.resolve("shrinkme (1).jpg")), "Resized sibling exists");
         } finally {
             TestAssert.deleteRecursively(tempDir);
         }

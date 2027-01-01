@@ -12,12 +12,12 @@ import java.util.Optional;
  * Supported raster image formats for reading and writing in RasterCast.
  */
 public enum ImageFormat {
-    PNG("png", "PNG (.png)", "png", true, List.of("png")),
-    JPG("jpg", "JPEG (.jpg)", "jpg", false, List.of("jpg", "jpeg")),
-    GIF("gif", "GIF (.gif)", "gif", true, List.of("gif")),
-    TIF("tif", "TIFF (.tif)", "tif", true, List.of("tif", "tiff")),
-    BMP("bmp", "BMP (.bmp)", "bmp", false, List.of("bmp")),
-    ICO("ico", "ICO (.ico)", null, true, List.of("ico"));
+    PNG("png", "PNG (.png)", "png", true, false, List.of("png")),
+    JPG("jpg", "JPEG (.jpg)", "jpg", false, true, List.of("jpg", "jpeg")),
+    GIF("gif", "GIF (.gif)", "gif", true, false, List.of("gif")),
+    TIF("tif", "TIFF (.tif)", "tif", true, false, List.of("tif", "tiff")),
+    BMP("bmp", "BMP (.bmp)", "bmp", false, false, List.of("bmp")),
+    ICO("ico", "ICO (.ico)", null, true, false, List.of("ico"));
 
     private static final List<String> ALL_EXTENSIONS;
 
@@ -33,6 +33,7 @@ public enum ImageFormat {
     private final String displayName;
     private final String imageIoName;
     private final boolean supportsAlpha;
+    private final boolean supportsCompressionQuality;
     private final List<String> extensions;
 
     ImageFormat(
@@ -40,11 +41,13 @@ public enum ImageFormat {
             String displayName,
             String imageIoName,
             boolean supportsAlpha,
+            boolean supportsCompressionQuality,
             List<String> extensions) {
         this.primaryExtension = primaryExtension;
         this.displayName = displayName;
         this.imageIoName = imageIoName;
         this.supportsAlpha = supportsAlpha;
+        this.supportsCompressionQuality = supportsCompressionQuality;
         this.extensions = List.copyOf(extensions);
     }
 
@@ -75,6 +78,13 @@ public enum ImageFormat {
      */
     public boolean supportsAlpha() {
         return supportsAlpha;
+    }
+
+    /**
+     * Returns whether this format supports configurable lossy compression quality.
+     */
+    public boolean supportsCompressionQuality() {
+        return supportsCompressionQuality;
     }
 
     /**

@@ -5,6 +5,8 @@ import static com.tigjaw.rastercast.TestAssert.assertFalse;
 import static com.tigjaw.rastercast.TestAssert.assertThrows;
 import static com.tigjaw.rastercast.TestAssert.assertTrue;
 
+import com.tigjaw.rastercast.core.IconMaskShape;
+import com.tigjaw.rastercast.core.IconMaskSpec;
 import com.tigjaw.rastercast.core.IconMipmapGenerator;
 import com.tigjaw.rastercast.core.IconSourceSpec;
 import java.awt.Color;
@@ -21,6 +23,7 @@ public final class IconMipmapTest {
     public void runAll() {
         testTargetSizesNeverUpscale();
         testGenerateMipmapsPreservesAlpha();
+        testGenerateMipmapsWithMask();
         testCropForIconAndSpecValidation();
     }
 
@@ -77,6 +80,18 @@ public final class IconMipmapTest {
                 "Non-square input rejected by generateMipmaps");
     }
 
+    private void testGenerateMipmapsWithMask() {
+        BufferedImage solid = TestAssert.createSolidRgbImage(256, 256, new Color(30, 150, 220));
+        IconMaskSpec circle = IconMaskSpec.of(IconMaskShape.CIRCLE);
+        List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(solid, circle);
+        assertEquals(7, mipmaps.size(), "7 masked mipmaps");
+        for (BufferedImage frame : mipmaps) {
+            int s = frame.getWidth();
+            assertEquals(0, (frame.getRGB(0, 0) >>> 24) & 0xFF, "Corner masked transparent at " + s + "px");
+            assertEquals(255, (frame.getRGB(s / 2, s / 2) >>> 24) & 0xFF, "Center opaque at " + s + "px");
+        }
+    }
+
     private void testCropForIconAndSpecValidation() {
         BufferedImage wide = TestAssert.createTestRgbaImage(200, 100, Color.BLUE);
 
@@ -97,6 +112,15 @@ public final class IconMipmapTest {
         assertEquals(Color.BLUE.getRGB(), cropped.getRGB(30, 30), "Explicit right-side pixel is blue");
 
         assertTrue(IconSourceSpec.autoCentered(Path.of("a.png")).isAutoCentered(), "Auto-centered flag");
+        assertEquals(IconMaskSpec.none(), IconSourceSpec.autoCentered(Path.of("a.png")).maskSpec(), "Default maskSpec is none");
+        IconMaskSpec squircle = IconMaskSpec.of(IconMaskShape.SQUIRCLE, 22, 10);
+        IconSourceSpec withMask = IconSourceSpec.autoCentered(Path.of("a.png"), squircle);
+        assertEquals(squircle, withMask.maskSpec(), "autoCentered(path, maskSpec)");
+        IconSourceSpec croppedMask = IconSourceSpec.cropped(Path.of("a.png"), new Rectangle(0, 0, 20, 20), squircle);
+        assertEquals(squircle, croppedMask.maskSpec(), "cropped(path, rect, maskSpec)");
+        assertEquals(IconMaskSpec.of(IconMaskShape.CIRCLE),
+                withMask.withMaskSpec(IconMaskSpec.of(IconMaskShape.CIRCLE)).maskSpec(),
+                "withMaskSpec updates maskSpec");
         assertThrows(IllegalArgumentException.class,
                 () -> IconSourceSpec.cropped(Path.of("a.png"), new Rectangle(0, 0, 40, 30)),
                 "Non-square crop rejected");

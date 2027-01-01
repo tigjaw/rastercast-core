@@ -1,5 +1,6 @@
 package com.tigjaw.rastercast.core;
 
+import java.awt.Dimension;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -69,6 +70,10 @@ public final class RasterCast {
                     ? explicitOutput
                     : resolveOutputPath(input, targetFormat, options.outputDirectory());
 
+            boolean hasExplicitLossyQuality = options.hasExplicitLossyQuality();
+            boolean hasActiveTransformation = options.resizeSpec().isActive() || hasExplicitLossyQuality;
+            boolean sameDirectoryInPlace = false;
+
             // Critical safety rule 1: protect in-place same-format conversions (including aliases
             // like .jpeg -> JPG and .tiff -> TIF) before conflict resolution, writing, or deleting.
             if (explicitOutput == null
@@ -76,9 +81,9 @@ public final class RasterCast {
                     && sourceFormat == targetFormat) {
                 Path inputParent = input.toAbsolutePath().normalize().getParent();
                 Path outputParent = desiredOutput.toAbsolutePath().normalize().getParent();
-                boolean sameDirectory = options.outputDirectory() == null
+                sameDirectoryInPlace = options.outputDirectory() == null
                         || isSameFileSafe(inputParent, outputParent);
-                if (sameDirectory) {
+                if (sameDirectoryInPlace && !hasActiveTransformation) {
                     return ConversionResult.skipped(
                             input,
                             input,
@@ -89,22 +94,41 @@ public final class RasterCast {
             }
 
             // Critical safety rule 2: detect same-file before any conflict policy or write!
-            if (Files.isRegularFile(input)
+            boolean desiredIsSameAsSource = Files.isRegularFile(input)
                     && Files.exists(desiredOutput)
-                    && isSameFileSafe(input, desiredOutput)) {
-                String skipMessage = sourceFormat == targetFormat
-                        ? "Already in " + targetFormat.name() + " format — skipped to protect original"
-                        : "Output resolves to source file — skipped to protect original";
-                return ConversionResult.skipped(
-                        input,
-                        desiredOutput,
-                        sourceFormat,
-                        targetFormat,
-                        skipMessage);
-            }
+                    && isSameFileSafe(input, desiredOutput);
 
             Path finalOutput = desiredOutput;
-            if (Files.exists(desiredOutput)) {
+            if (desiredIsSameAsSource) {
+                if (explicitOutput != null || !sameDirectoryInPlace || !hasActiveTransformation) {
+                    String skipMessage = sourceFormat == targetFormat && !hasActiveTransformation
+                            ? "Already in " + targetFormat.name() + " format — skipped to protect original"
+                            : "Output resolves to source file — skipped to protect original";
+                    return ConversionResult.skipped(
+                            input,
+                            desiredOutput,
+                            sourceFormat,
+                            targetFormat,
+                            skipMessage);
+                }
+
+                // Active same-directory, same-format transformation: NEVER overwrite source in place.
+                switch (options.conflictPolicy()) {
+                    case RENAME_UNIQUE:
+                        finalOutput = resolveUniquePath(desiredOutput);
+                        break;
+                    case SKIP:
+                    case OVERWRITE:
+                        return ConversionResult.skipped(
+                                input,
+                                desiredOutput,
+                                sourceFormat,
+                                targetFormat,
+                                "Output resolves to source file — skipped to protect original");
+                    default:
+                        throw new IllegalStateException("Unhandled ConflictPolicy: " + options.conflictPolicy());
+                }
+            } else if (Files.exists(desiredOutput)) {
                 switch (options.conflictPolicy()) {
                     case SKIP:
                         return ConversionResult.skipped(
@@ -135,10 +159,31 @@ public final class RasterCast {
             }
 
             BufferedImage sourceImage = ImageCodec.read(input);
+            if (sameDirectoryInPlace && !hasExplicitLossyQuality) {
+                Dimension targetDims = ImageProcessor.computeTargetDimensions(
+                        sourceImage.getWidth(),
+                        sourceImage.getHeight(),
+                        options.resizeSpec());
+                if (targetDims.width == sourceImage.getWidth()
+                        && targetDims.height == sourceImage.getHeight()) {
+                    return ConversionResult.skipped(
+                            input,
+                            input,
+                            sourceFormat,
+                            targetFormat,
+                            "Already fits within target dimensions in "
+                                    + targetFormat.name() + " format — skipped to protect original");
+                }
+            }
+
             ImageProcessor.PreparedImage prepared =
                     ImageProcessor.prepareForFormat(sourceImage, targetFormat, options);
 
-            ImageCodec.writeAtomic(prepared.image(), targetFormat, finalOutput);
+            ImageCodec.writeAtomic(
+                    prepared.image(),
+                    targetFormat,
+                    finalOutput,
+                    options.compressionQuality());
 
             if (!Files.exists(finalOutput) || Files.size(finalOutput) <= 0L) {
                 throw new IOException("Converted output file verification failed: " + finalOutput);
@@ -421,7 +466,7 @@ public final class RasterCast {
 
             BufferedImage sourceImage = ImageCodec.read(input);
             BufferedImage croppedSquare = IconMipmapGenerator.cropForIcon(sourceImage, spec.cropBounds());
-            List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(croppedSquare);
+            List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(croppedSquare, spec.maskSpec());
 
             ImageCodec.writeMultiIcoAtomic(mipmaps, finalOutput);
 

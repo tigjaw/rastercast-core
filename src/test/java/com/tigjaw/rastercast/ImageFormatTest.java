@@ -36,6 +36,13 @@ public final class ImageFormatTest {
         assertFalse(ImageFormat.JPG.supportsAlpha(), "JPG does not support alpha");
         assertFalse(ImageFormat.BMP.supportsAlpha(), "BMP does not support alpha");
 
+        assertTrue(ImageFormat.JPG.supportsCompressionQuality(), "JPG supports compression quality");
+        assertFalse(ImageFormat.PNG.supportsCompressionQuality(), "PNG does not support compression quality");
+        assertFalse(ImageFormat.GIF.supportsCompressionQuality(), "GIF does not support compression quality");
+        assertFalse(ImageFormat.TIF.supportsCompressionQuality(), "TIF does not support compression quality");
+        assertFalse(ImageFormat.BMP.supportsCompressionQuality(), "BMP does not support compression quality");
+        assertFalse(ImageFormat.ICO.supportsCompressionQuality(), "ICO does not support compression quality");
+
         assertNull(ImageFormat.ICO.imageIoName(), "ICO is not handled by ImageIO");
         assertEquals("png", ImageFormat.PNG.imageIoName(), "PNG ImageIO name");
 

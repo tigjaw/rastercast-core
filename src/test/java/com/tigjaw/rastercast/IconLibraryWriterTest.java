@@ -9,6 +9,8 @@ import com.tigjaw.rastercast.core.ConflictPolicy;
 import com.tigjaw.rastercast.core.ConversionStatus;
 import com.tigjaw.rastercast.core.IconExportResult;
 import com.tigjaw.rastercast.core.IconLibraryResult;
+import com.tigjaw.rastercast.core.IconMaskShape;
+import com.tigjaw.rastercast.core.IconMaskSpec;
 import com.tigjaw.rastercast.core.IconSourceSpec;
 import com.tigjaw.rastercast.core.RasterCast;
 import java.awt.Color;
@@ -38,6 +40,7 @@ public final class IconLibraryWriterTest {
         testBuildIconLibraryPe32StructureAndPayloads();
         testBuildIconLibraryIclExtension();
         testBuildIconLibraryFailureAndCancellationAtomicity();
+        testMaskedIcoExportAndLibrary();
     }
 
     private void testMultiSizeIcoExportRoundTripAndSafety() throws Exception {
@@ -384,6 +387,66 @@ public final class IconLibraryWriterTest {
                         .count();
                 assertEquals(0L, tempCount, "Zero leftover temp files");
             }
+        } finally {
+            TestAssert.deleteRecursively(tempDir);
+        }
+    }
+
+    private void testMaskedIcoExportAndLibrary() throws Exception {
+        Path tempDir = TestAssert.createTempDir("masked-ico-dll");
+        try {
+            Path solidPng = tempDir.resolve("badge.png");
+            ImageIO.write(TestAssert.createSolidRgbImage(300, 300, new Color(45, 135, 225)), "png", solidPng.toFile());
+
+            IconMaskSpec squirclePad = IconMaskSpec.of(IconMaskShape.SQUIRCLE, 22, 10);
+            IconMaskSpec circle = IconMaskSpec.of(IconMaskShape.CIRCLE);
+
+            Path outDir = tempDir.resolve("out");
+            IconExportResult exp = RasterCast.exportIconsAsIco(
+                    List.of(
+                            IconSourceSpec.autoCentered(solidPng, squirclePad),
+                            IconSourceSpec.cropped(solidPng, new Rectangle(0, 0, 256, 256), circle)),
+                    outDir,
+                    ConflictPolicy.RENAME_UNIQUE,
+                    null,
+                    null);
+            assertEquals(2, exp.exportedCount(), "2 masked icons exported");
+
+            List<BufferedImage> squircleFrames = RasterCast.readAllImages(outDir.resolve("badge.ico"));
+            BufferedImage sq32 = squircleFrames.get(2); // 32px DIB
+            BufferedImage sq256 = squircleFrames.get(6); // 256px PNG
+            assertEquals(32, sq32.getWidth(), "sq32 width");
+            assertEquals(256, sq256.getWidth(), "sq256 width");
+            assertEquals(0, (sq32.getRGB(0, 0) >>> 24) & 0xFF, "sq32 corner transparent");
+            assertEquals(255, (sq32.getRGB(16, 16) >>> 24) & 0xFF, "sq32 center opaque");
+            assertEquals(0, (sq256.getRGB(0, 0) >>> 24) & 0xFF, "sq256 corner transparent");
+            assertEquals(0, (sq256.getRGB(10, 128) >>> 24) & 0xFF, "sq256 10% padding transparent");
+            assertEquals(255, (sq256.getRGB(128, 128) >>> 24) & 0xFF, "sq256 center opaque");
+
+            List<BufferedImage> circleFrames = RasterCast.readAllImages(outDir.resolve("badge (1).ico"));
+            BufferedImage c32 = circleFrames.get(2);
+            BufferedImage c256 = circleFrames.get(6);
+            assertEquals(0, (c32.getRGB(0, 0) >>> 24) & 0xFF, "c32 corner transparent");
+            assertEquals(255, (c32.getRGB(16, 16) >>> 24) & 0xFF, "c32 center opaque");
+            assertEquals(0, (c256.getRGB(0, 0) >>> 24) & 0xFF, "c256 corner transparent");
+            assertEquals(255, (c256.getRGB(128, 128) >>> 24) & 0xFF, "c256 center opaque");
+
+            // End-to-end masked PE32 .dll library
+            Path dllPath = tempDir.resolve("masked.dll");
+            IconLibraryResult libRes = RasterCast.buildIconLibrary(
+                    List.of(IconSourceSpec.autoCentered(solidPng, squirclePad)),
+                    dllPath,
+                    null,
+                    null);
+            assertTrue(libRes.isSuccess(), "Masked DLL build succeeded");
+            byte[] pe = Files.readAllBytes(dllPath);
+            int rsrcBase = 0x0200;
+            int rtIconSubdirRel = u32(pe, rsrcBase + 20) & 0x7FFFFFFF;
+            Map<Integer, byte[]> rtIcons = readLevel2Resources(pe, rsrcBase, rtIconSubdirRel);
+            byte[] png256 = rtIcons.get(7);
+            BufferedImage decoded256 = ImageIO.read(new ByteArrayInputStream(png256));
+            assertEquals(0, (decoded256.getRGB(0, 0) >>> 24) & 0xFF, "DLL 256px corner transparent");
+            assertEquals(255, (decoded256.getRGB(128, 128) >>> 24) & 0xFF, "DLL 256px center opaque");
         } finally {
             TestAssert.deleteRecursively(tempDir);
         }
