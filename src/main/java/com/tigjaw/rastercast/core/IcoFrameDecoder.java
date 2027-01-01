@@ -110,6 +110,21 @@ final class IcoFrameDecoder {
         return List.copyOf(frames);
     }
 
+    /**
+     * Decodes a single raw {@code RT_ICON} / ICO frame payload (either PNG or {@code BI_RGB} DIB).
+     */
+    static BufferedImage decodeSingleFrame(byte[] payload, int entryHeight) throws IOException {
+        Objects.requireNonNull(payload, "payload must not be null");
+        if (payload.length == 0) {
+            throw new IOException("Empty ICO frame payload");
+        }
+        int effectiveHeight = entryHeight > 0 ? entryHeight : 256;
+        if (isPng(payload, 0, payload.length)) {
+            return decodePngFrame(payload, 0, payload.length, 0);
+        }
+        return decodeDibFrame(payload, 0, payload.length, effectiveHeight, 0);
+    }
+
     private static BufferedImage decodePngFrame(
             byte[] data,
             int offset,

@@ -64,6 +64,156 @@ final class IcoFrameEncoder {
         }
     }
 
+    /**
+     * Raw icon frame preserving exact directory header bytes and {@code RT_ICON} payload bytes
+     * for lossless library-to-{@code .ico} and library-to-{@code .dll} passthrough.
+     */
+    static final class RawIconFrame {
+        private final int rawWidthByte;
+        private final int rawHeightByte;
+        private final int colorCountByte;
+        private final int reservedByte;
+        private final int planes;
+        private final int bitCount;
+        private final byte[] payload;
+
+        RawIconFrame(
+                int rawWidthByte,
+                int rawHeightByte,
+                int colorCountByte,
+                int reservedByte,
+                int planes,
+                int bitCount,
+                byte[] payload) {
+            this.rawWidthByte = rawWidthByte & 0xFF;
+            this.rawHeightByte = rawHeightByte & 0xFF;
+            this.colorCountByte = colorCountByte & 0xFF;
+            this.reservedByte = reservedByte & 0xFF;
+            this.planes = planes & 0xFFFF;
+            this.bitCount = bitCount & 0xFFFF;
+            this.payload = Objects.requireNonNull(payload, "payload must not be null");
+        }
+
+        int rawWidthByte() {
+            return rawWidthByte;
+        }
+
+        int rawHeightByte() {
+            return rawHeightByte;
+        }
+
+        int colorCountByte() {
+            return colorCountByte;
+        }
+
+        int reservedByte() {
+            return reservedByte;
+        }
+
+        int planes() {
+            return planes;
+        }
+
+        int bitCount() {
+            return bitCount;
+        }
+
+        byte[] payload() {
+            return payload;
+        }
+    }
+
+    /**
+     * Assembles raw {@code RT_ICON} payloads into a standalone {@code .ico} file without
+     * re-encoding image data.
+     */
+    static byte[] assembleRawIcoFile(List<RawIconFrame> frames) {
+        Objects.requireNonNull(frames, "frames must not be null");
+        if (frames.isEmpty()) {
+            throw new IllegalArgumentException("ICO frame list must not be empty");
+        }
+        if (frames.size() > MAX_RESOURCE_ID) {
+            throw new IllegalArgumentException("Too many ICO frames: " + frames.size());
+        }
+
+        int count = frames.size();
+        int headerAndDirSize = ICONDIR_SIZE + count * ICONDIRENTRY_SIZE;
+        long totalSizeLong = headerAndDirSize;
+        for (RawIconFrame frame : frames) {
+            totalSizeLong += frame.payload().length;
+        }
+        if (totalSizeLong > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException("ICO file exceeds maximum supported byte size");
+        }
+
+        byte[] out = new byte[(int) totalSizeLong];
+        putU16LE(out, 0, 0);     // idReserved
+        putU16LE(out, 2, 1);     // idType (1 = ICO)
+        putU16LE(out, 4, count); // idCount
+
+        int entryOffset = ICONDIR_SIZE;
+        int dataOffset = headerAndDirSize;
+        for (RawIconFrame frame : frames) {
+            byte[] payload = frame.payload();
+            out[entryOffset] = (byte) frame.rawWidthByte();
+            out[entryOffset + 1] = (byte) frame.rawHeightByte();
+            out[entryOffset + 2] = (byte) frame.colorCountByte();
+            out[entryOffset + 3] = (byte) frame.reservedByte();
+            putU16LE(out, entryOffset + 4, frame.planes());
+            putU16LE(out, entryOffset + 6, frame.bitCount());
+            putU32LE(out, entryOffset + 8, payload.length);
+            putU32LE(out, entryOffset + 12, dataOffset);
+
+            System.arraycopy(payload, 0, out, dataOffset, payload.length);
+            entryOffset += ICONDIRENTRY_SIZE;
+            dataOffset += payload.length;
+        }
+        return out;
+    }
+
+    /**
+     * Serializes an {@code RT_GROUP_ICON} resource payload referencing raw {@code RT_ICON} frames
+     * without re-encoding image data.
+     */
+    static byte[] encodeRawGroupIconResource(List<RawIconFrame> frames, int[] rtIconIds) {
+        Objects.requireNonNull(frames, "frames must not be null");
+        Objects.requireNonNull(rtIconIds, "rtIconIds must not be null");
+        if (frames.isEmpty()) {
+            throw new IllegalArgumentException("Group icon frame list must not be empty");
+        }
+        if (frames.size() > MAX_RESOURCE_ID) {
+            throw new IllegalArgumentException("Too many group icon frames: " + frames.size());
+        }
+        if (frames.size() != rtIconIds.length) {
+            throw new IllegalArgumentException("frames.size() must match rtIconIds.length");
+        }
+
+        int count = frames.size();
+        byte[] out = new byte[ICONDIR_SIZE + count * GRPICONDIRENTRY_SIZE];
+        putU16LE(out, 0, 0);     // idReserved
+        putU16LE(out, 2, 1);     // idType (1 = ICO)
+        putU16LE(out, 4, count); // idCount
+
+        int entryOffset = ICONDIR_SIZE;
+        for (int i = 0; i < count; i++) {
+            int rtIconId = rtIconIds[i];
+            if (rtIconId <= 0 || rtIconId > MAX_RESOURCE_ID) {
+                throw new IllegalArgumentException("RT_ICON resource ID out of uint16 range: " + rtIconId);
+            }
+            RawIconFrame frame = frames.get(i);
+            out[entryOffset] = (byte) frame.rawWidthByte();
+            out[entryOffset + 1] = (byte) frame.rawHeightByte();
+            out[entryOffset + 2] = (byte) frame.colorCountByte();
+            out[entryOffset + 3] = (byte) frame.reservedByte();
+            putU16LE(out, entryOffset + 4, frame.planes());
+            putU16LE(out, entryOffset + 6, frame.bitCount());
+            putU32LE(out, entryOffset + 8, frame.payload().length);
+            putU16LE(out, entryOffset + 12, rtIconId);
+            entryOffset += GRPICONDIRENTRY_SIZE;
+        }
+        return out;
+    }
+
     static List<EncodedFrame> encodeFrames(List<BufferedImage> images) throws IOException {
         Objects.requireNonNull(images, "images must not be null");
         if (images.isEmpty()) {

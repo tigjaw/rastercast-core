@@ -6,7 +6,9 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.BooleanSupplier;
 
@@ -34,6 +36,50 @@ public final class RasterCast {
      */
     public static List<BufferedImage> readAllImages(Path input) throws IOException {
         return ImageCodec.readAll(input);
+    }
+
+    /**
+     * Parses a Windows PE32 or PE32+ {@code .dll} / {@code .icl} icon library index without
+     * keeping any open file handle.
+     */
+    public static IconLibrary readIconLibrary(Path libraryPath) throws IOException {
+        return PeResourceReader.readLibrary(libraryPath);
+    }
+
+    /**
+     * Decodes the highest-ranked readable image frame for {@code groupId} from a {@code .dll} /
+     * {@code .icl} icon library.
+     */
+    public static BufferedImage readIconLibraryImage(Path libraryPath, IconGroupId groupId) throws IOException {
+        Objects.requireNonNull(groupId, "groupId must not be null");
+        IconLibrary library = PeResourceReader.readLibrary(libraryPath);
+        try (IconLibraryReader reader = library.openReader()) {
+            return reader.readBestImage(groupId);
+        }
+    }
+
+    /**
+     * Decodes all readable image frames for {@code groupId} from a {@code .dll} / {@code .icl}
+     * icon library.
+     */
+    public static List<BufferedImage> readIconLibraryFrames(Path libraryPath, IconGroupId groupId) throws IOException {
+        Objects.requireNonNull(groupId, "groupId must not be null");
+        IconLibrary library = PeResourceReader.readLibrary(libraryPath);
+        try (IconLibraryReader reader = library.openReader()) {
+            return reader.readAllFrames(groupId);
+        }
+    }
+
+    /**
+     * Extracts raw {@code RT_ICON} payloads for {@code groupId} as a standalone {@code .ico} byte
+     * array without re-encoding image data.
+     */
+    public static byte[] extractIconLibraryGroupAsIcoBytes(Path libraryPath, IconGroupId groupId) throws IOException {
+        Objects.requireNonNull(groupId, "groupId must not be null");
+        IconLibrary library = PeResourceReader.readLibrary(libraryPath);
+        try (IconLibraryReader reader = library.openReader()) {
+            return reader.toIcoBytes(groupId);
+        }
     }
 
     /**
@@ -347,7 +393,8 @@ public final class RasterCast {
 
     /**
      * Exports each cropped icon specification as its own multi-size {@code .ico} file using
-     * automatic non-upscaled Windows icon mipmaps. Source files are never overwritten or deleted.
+     * automatic non-upscaled Windows icon mipmaps (or lossless passthrough for untouched library
+     * icons). Source files are never overwritten or deleted.
      */
     public static IconExportResult exportIconsAsIco(
             List<IconSourceSpec> specs,
@@ -363,26 +410,84 @@ public final class RasterCast {
         List<ConversionResult> results = new ArrayList<>(total);
         boolean cancelled = false;
 
-        for (int i = 0; i < total; i++) {
-            IconSourceSpec spec = snapshot.get(i);
-            Path input = spec.sourcePath();
-            ImageFormat sourceFormat = ImageFormat.fromPath(input).orElse(null);
+        Map<Path, IconLibraryReader> readers = new HashMap<>();
+        try {
+            for (int i = 0; i < total; i++) {
+                IconSourceSpec spec = snapshot.get(i);
+                Path input = spec.sourcePath();
+                ImageFormat sourceFormat = spec.isLibrarySource()
+                        ? ImageFormat.ICO
+                        : ImageFormat.fromPath(input).orElse(null);
 
-            if (!cancelled && isCancelRequested(isCancelled)) {
-                cancelled = true;
-            }
+                if (!cancelled && isCancelRequested(isCancelled)) {
+                    cancelled = true;
+                }
 
-            ConversionResult result;
-            if (cancelled) {
-                result = ConversionResult.cancelled(input, sourceFormat, ImageFormat.ICO);
-            } else {
-                result = exportSingleIconAsIco(spec, outputDirectory, effectivePolicy);
-            }
+                ConversionResult result;
+                if (cancelled) {
+                    result = ConversionResult.cancelled(input, sourceFormat, ImageFormat.ICO);
+                } else {
+                    result = exportSingleIconAsIco(spec, outputDirectory, effectivePolicy, readers);
+                }
 
-            results.add(result);
-            if (listener != null) {
-                listener.onFileProcessed(i + 1, total, result);
+                results.add(result);
+                if (listener != null) {
+                    listener.onFileProcessed(i + 1, total, result);
+                }
             }
+        } finally {
+            IconLibraryWriter.closeAllQuietly(readers);
+        }
+
+        return new IconExportResult(results, cancelled);
+    }
+
+    /**
+     * Exports each cropped icon specification as its own full-alpha {@code .png} file at its
+     * natural cropped square resolution with any active shape mask applied. Source files are
+     * never overwritten or deleted.
+     */
+    public static IconExportResult exportIconsAsPng(
+            List<IconSourceSpec> specs,
+            Path outputDirectory,
+            ConflictPolicy conflictPolicy,
+            ConversionProgressListener listener,
+            BooleanSupplier isCancelled) {
+        Objects.requireNonNull(specs, "specs must not be null");
+        ConflictPolicy effectivePolicy = conflictPolicy != null ? conflictPolicy : ConflictPolicy.RENAME_UNIQUE;
+
+        List<IconSourceSpec> snapshot = List.copyOf(specs);
+        int total = snapshot.size();
+        List<ConversionResult> results = new ArrayList<>(total);
+        boolean cancelled = false;
+
+        Map<Path, IconLibraryReader> readers = new HashMap<>();
+        try {
+            for (int i = 0; i < total; i++) {
+                IconSourceSpec spec = snapshot.get(i);
+                Path input = spec.sourcePath();
+                ImageFormat sourceFormat = spec.isLibrarySource()
+                        ? ImageFormat.ICO
+                        : ImageFormat.fromPath(input).orElse(null);
+
+                if (!cancelled && isCancelRequested(isCancelled)) {
+                    cancelled = true;
+                }
+
+                ConversionResult result;
+                if (cancelled) {
+                    result = ConversionResult.cancelled(input, sourceFormat, ImageFormat.PNG);
+                } else {
+                    result = exportSingleIconAsPng(spec, outputDirectory, effectivePolicy, readers);
+                }
+
+                results.add(result);
+                if (listener != null) {
+                    listener.onFileProcessed(i + 1, total, result);
+                }
+            }
+        } finally {
+            IconLibraryWriter.closeAllQuietly(readers);
         }
 
         return new IconExportResult(results, cancelled);
@@ -401,55 +506,35 @@ public final class RasterCast {
         return IconLibraryWriter.buildLibrary(specs, outputDllPath, listener, isCancelled);
     }
 
+    private static Path resolveIconOutputPath(
+            IconSourceSpec spec,
+            ImageFormat targetFormat,
+            Path outputDirectory) {
+        String outputFileName = spec.resolvedOutputBaseName() + "." + targetFormat.primaryExtension();
+        if (outputDirectory != null) {
+            return outputDirectory.resolve(outputFileName);
+        }
+        return spec.sourcePath().resolveSibling(outputFileName);
+    }
+
     private static ConversionResult exportSingleIconAsIco(
             IconSourceSpec spec,
             Path outputDirectory,
-            ConflictPolicy conflictPolicy) {
+            ConflictPolicy conflictPolicy,
+            Map<Path, IconLibraryReader> readers) {
         Path input = spec.sourcePath();
-        ImageFormat sourceFormat = ImageFormat.fromPath(input).orElse(null);
+        ImageFormat sourceFormat = spec.isLibrarySource()
+                ? ImageFormat.ICO
+                : ImageFormat.fromPath(input).orElse(null);
 
         try {
-            Path desiredOutput = resolveOutputPath(input, ImageFormat.ICO, outputDirectory);
-            Path finalOutput = desiredOutput;
-
-            boolean isSameAsSource = Files.isRegularFile(input)
-                    && Files.exists(desiredOutput)
-                    && isSameFileSafe(input, desiredOutput);
-
-            if (isSameAsSource) {
-                switch (conflictPolicy) {
-                    case RENAME_UNIQUE:
-                        finalOutput = resolveUniquePath(desiredOutput);
-                        break;
-                    case SKIP:
-                    case OVERWRITE:
-                        return ConversionResult.skipped(
-                                input,
-                                desiredOutput,
-                                sourceFormat,
-                                ImageFormat.ICO,
-                                "Output resolves to source file — skipped to protect original");
-                    default:
-                        throw new IllegalStateException("Unhandled ConflictPolicy: " + conflictPolicy);
-                }
-            } else if (Files.exists(desiredOutput)) {
-                switch (conflictPolicy) {
-                    case SKIP:
-                        return ConversionResult.skipped(
-                                input,
-                                desiredOutput,
-                                sourceFormat,
-                                ImageFormat.ICO,
-                                "Output already exists (" + desiredOutput.getFileName() + ") — skipped");
-                    case RENAME_UNIQUE:
-                        finalOutput = resolveUniquePath(desiredOutput);
-                        break;
-                    case OVERWRITE:
-                        finalOutput = desiredOutput;
-                        break;
-                    default:
-                        throw new IllegalStateException("Unhandled ConflictPolicy: " + conflictPolicy);
-                }
+            Path desiredOutput = resolveIconOutputPath(spec, ImageFormat.ICO, outputDirectory);
+            Path finalOutput = resolveSafeExportPath(input, desiredOutput, conflictPolicy);
+            if (finalOutput == null) {
+                String skipMsg = isSameFileSafe(input, desiredOutput)
+                        ? "Output resolves to source file — skipped to protect original"
+                        : "Output already exists (" + desiredOutput.getFileName() + ") — skipped";
+                return ConversionResult.skipped(input, desiredOutput, sourceFormat, ImageFormat.ICO, skipMsg);
             }
 
             // Secondary guard to guarantee source files are never overwritten
@@ -464,24 +549,39 @@ public final class RasterCast {
                         "Output resolves to source file — skipped to protect original");
             }
 
-            BufferedImage sourceImage = ImageCodec.read(input);
-            BufferedImage croppedSquare = IconMipmapGenerator.cropForIcon(sourceImage, spec.cropBounds());
-            List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(croppedSquare, spec.maskSpec());
+            String message;
+            if (spec.isLibrarySource() && spec.isAutoCentered() && spec.maskSpec().isIdentity()) {
+                IconLibraryReader reader = IconLibraryWriter.getOrOpenReader(readers, input);
+                List<IcoFrameEncoder.RawIconFrame> rawFrames = reader.readRawFrames(spec.libraryGroupId());
+                byte[] icoBytes = IcoFrameEncoder.assembleRawIcoFile(rawFrames);
+                ImageCodec.writeBytesAtomic(icoBytes, finalOutput, "ico");
+                verifyNonEmptyOutput(finalOutput, "ICO");
+                int frameCount = rawFrames.size();
+                message = "Exported " + finalOutput.getFileName()
+                        + " (" + frameCount + (frameCount == 1 ? " size, lossless)" : " sizes, lossless)");
+            } else {
+                BufferedImage sourceImage;
+                if (spec.isLibrarySource()) {
+                    IconLibraryReader reader = IconLibraryWriter.getOrOpenReader(readers, input);
+                    sourceImage = reader.readBestImage(spec.libraryGroupId());
+                } else {
+                    sourceImage = ImageCodec.read(input);
+                }
+                BufferedImage croppedSquare = IconMipmapGenerator.cropForIcon(sourceImage, spec.cropBounds());
+                List<BufferedImage> mipmaps = IconMipmapGenerator.generateMipmaps(croppedSquare, spec.maskSpec());
 
-            ImageCodec.writeMultiIcoAtomic(mipmaps, finalOutput);
+                ImageCodec.writeMultiIcoAtomic(mipmaps, finalOutput);
+                verifyNonEmptyOutput(finalOutput, "ICO");
 
-            if (!Files.exists(finalOutput) || Files.size(finalOutput) <= 0L) {
-                throw new IOException("Exported ICO verification failed: " + finalOutput);
+                int frameCount = mipmaps.size();
+                int minSize = mipmaps.get(0).getWidth();
+                int maxSize = mipmaps.get(frameCount - 1).getWidth();
+                String sizeRange = minSize == maxSize
+                        ? minSize + "px"
+                        : minSize + "\u2013" + maxSize + "px";
+                message = "Exported " + finalOutput.getFileName()
+                        + " (" + frameCount + (frameCount == 1 ? " size: " : " sizes: ") + sizeRange + ")";
             }
-
-            int frameCount = mipmaps.size();
-            int minSize = mipmaps.get(0).getWidth();
-            int maxSize = mipmaps.get(frameCount - 1).getWidth();
-            String sizeRange = minSize == maxSize
-                    ? minSize + "px"
-                    : minSize + "\u2013" + maxSize + "px";
-            String message = "Exported " + finalOutput.getFileName()
-                    + " (" + frameCount + (frameCount == 1 ? " size: " : " sizes: ") + sizeRange + ")";
 
             return ConversionResult.converted(
                     input,
@@ -496,6 +596,111 @@ public final class RasterCast {
                 message = ex.getClass().getSimpleName();
             }
             return ConversionResult.failed(input, sourceFormat, ImageFormat.ICO, message, ex);
+        }
+    }
+
+    private static ConversionResult exportSingleIconAsPng(
+            IconSourceSpec spec,
+            Path outputDirectory,
+            ConflictPolicy conflictPolicy,
+            Map<Path, IconLibraryReader> readers) {
+        Path input = spec.sourcePath();
+        ImageFormat sourceFormat = spec.isLibrarySource()
+                ? ImageFormat.ICO
+                : ImageFormat.fromPath(input).orElse(null);
+
+        try {
+            Path desiredOutput = resolveIconOutputPath(spec, ImageFormat.PNG, outputDirectory);
+            Path finalOutput = resolveSafeExportPath(input, desiredOutput, conflictPolicy);
+            if (finalOutput == null) {
+                String skipMsg = isSameFileSafe(input, desiredOutput)
+                        ? "Output resolves to source file — skipped to protect original"
+                        : "Output already exists (" + desiredOutput.getFileName() + ") — skipped";
+                return ConversionResult.skipped(input, desiredOutput, sourceFormat, ImageFormat.PNG, skipMsg);
+            }
+
+            // Secondary guard to guarantee source files are never overwritten
+            if (Files.isRegularFile(input)
+                    && Files.exists(finalOutput)
+                    && isSameFileSafe(input, finalOutput)) {
+                return ConversionResult.skipped(
+                        input,
+                        finalOutput,
+                        sourceFormat,
+                        ImageFormat.PNG,
+                        "Output resolves to source file — skipped to protect original");
+            }
+
+            BufferedImage sourceImage;
+            if (spec.isLibrarySource()) {
+                IconLibraryReader reader = IconLibraryWriter.getOrOpenReader(readers, input);
+                sourceImage = reader.readBestImage(spec.libraryGroupId());
+            } else {
+                sourceImage = ImageCodec.read(input);
+            }
+            BufferedImage croppedSquare = IconMipmapGenerator.cropForIcon(sourceImage, spec.cropBounds());
+            BufferedImage masked = ImageProcessor.applyIconMask(croppedSquare, spec.maskSpec());
+            BufferedImage argb = ImageProcessor.toArgb(masked);
+
+            ImageCodec.writeAtomic(argb, ImageFormat.PNG, finalOutput);
+            verifyNonEmptyOutput(finalOutput, "PNG");
+
+            String message = "Exported " + finalOutput.getFileName()
+                    + " (" + argb.getWidth() + "x" + argb.getHeight() + " px)";
+
+            return ConversionResult.converted(
+                    input,
+                    finalOutput,
+                    sourceFormat,
+                    ImageFormat.PNG,
+                    false,
+                    message);
+        } catch (Exception ex) {
+            String message = ex.getMessage();
+            if (message == null || message.isBlank()) {
+                message = ex.getClass().getSimpleName();
+            }
+            return ConversionResult.failed(input, sourceFormat, ImageFormat.PNG, message, ex);
+        }
+    }
+
+    private static Path resolveSafeExportPath(
+            Path input,
+            Path desiredOutput,
+            ConflictPolicy conflictPolicy) {
+        boolean isSameAsSource = Files.isRegularFile(input)
+                && Files.exists(desiredOutput)
+                && isSameFileSafe(input, desiredOutput);
+
+        if (isSameAsSource) {
+            switch (conflictPolicy) {
+                case RENAME_UNIQUE:
+                    return resolveUniquePath(desiredOutput);
+                case SKIP:
+                case OVERWRITE:
+                    return null;
+                default:
+                    throw new IllegalStateException("Unhandled ConflictPolicy: " + conflictPolicy);
+            }
+        }
+        if (Files.exists(desiredOutput)) {
+            switch (conflictPolicy) {
+                case SKIP:
+                    return null;
+                case RENAME_UNIQUE:
+                    return resolveUniquePath(desiredOutput);
+                case OVERWRITE:
+                    return desiredOutput;
+                default:
+                    throw new IllegalStateException("Unhandled ConflictPolicy: " + conflictPolicy);
+            }
+        }
+        return desiredOutput;
+    }
+
+    private static void verifyNonEmptyOutput(Path finalOutput, String label) throws IOException {
+        if (!Files.exists(finalOutput) || Files.size(finalOutput) <= 0L) {
+            throw new IOException("Exported " + label + " verification failed: " + finalOutput);
         }
     }
 

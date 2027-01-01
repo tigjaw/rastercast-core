@@ -12,7 +12,10 @@ A **100% pure Java 11+**, **zero-dependency**, headless image-conversion and Win
 - **Pure-Java `.ico` Codec:**
   - **Decoder:** Reads PNG-compressed frames (`256×256`, etc.), 32-bit BGRA DIBs (including legacy all-zero-alpha XRGB fallback via the 1-bpp AND mask), 24-bit BGR DIBs, and 8-bit/4-bit/1-bit indexed DIBs.
   - **Encoder:** Writes hybrid multi-resolution `.ico` files using 32-bit BGRA DIB frames (`≤ 128 px`) and PNG compression (`256 px`).
-- **Pure-Java Windows PE32 `.dll` / `.icl` Icon Library Writer:** Compiles multiple cropped icons into a standard resource-only Windows PE32 `.dll` or `.icl` file (`RT_ICON` + `RT_GROUP_ICON`) readable directly by Windows Explorer and `shell32.dll!ExtractIconExW`.
+- **Pure-Java Windows PE32 / PE32+ `.dll` / `.icl` Icon Library Reader & Writer:**
+  - **Reader:** Streams 32-bit (PE32) and 64-bit (PE32+) `.dll` / `.icl` files over a single `FileChannel` with strict safety caps, multi-section RVA mapping, UTF-16LE named and numeric `RT_GROUP_ICON` identifiers, deterministic language preference (`en-US` → Neutral → first valid), and resilient skipping of broken frames/groups.
+  - **Writer:** Compiles cropped images or untouched library icons (with lossless `RT_ICON` payload passthrough) into a standard resource-only Windows PE32 `.dll` or `.icl` file (`RT_ICON` + `RT_GROUP_ICON`) readable directly by Windows Explorer and `shell32.dll!ExtractIconExW`.
+- **Standalone `.png` & `.ico` Extraction:** Export cropped, masked, or lossless library icons as individual `.ico` files or full-alpha `.png` files with Windows-safe filename sanitization.
 - **Batch Resize & Compression Quality:** Optional proportional resizing (`PERCENTAGE`, `MAX_EDGE`, `MAX_WIDTH`, `MAX_HEIGHT`, `FIT_WITHIN`, with optional upscaling on pixel-bound modes) and configurable lossy JPEG compression quality (`10%–100%`).
 - **Icon Shape Masks & Padding:** Vector silhouette masking (`Square`, `Rounded` with configurable corner radius, continuous `Squircle`, and `Circle`) plus optional inner padding (`0%–25%`) applied per mipmap.
 - **Automatic Non-Upscaling Mipmaps:** Generates crisp standard Windows icon sizes (`16, 24, 32, 48, 64, 128, 256 px`) capped at each cropped image's natural size.
@@ -80,12 +83,12 @@ Requires **JDK 11 or later** with **zero external dependencies**.
 New-Item -ItemType Directory -Force -Path target\classes, target\test-classes | Out-Null
 $mainSrc = Get-ChildItem -Path src\main\java -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName
 javac --release 11 -d target\classes $mainSrc
-jar --create --file target\rastercast-core-2.1.0.jar -C target\classes .
+jar --create --file target\rastercast-core-2.2.0.jar -C target\classes .
 
 # Compile and run all core library tests against the packaged JAR
 $testSrc = Get-ChildItem -Path src\test\java -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName
-javac --release 11 -cp target\rastercast-core-2.1.0.jar -d target\test-classes $testSrc
-java -cp "target\test-classes;target\rastercast-core-2.1.0.jar" com.tigjaw.rastercast.RasterCastCoreTestSuite
+javac --release 11 -cp target\rastercast-core-2.2.0.jar -d target\test-classes $testSrc
+java -cp "target\test-classes;target\rastercast-core-2.2.0.jar" com.tigjaw.rastercast.RasterCastCoreTestSuite
 ```
 
 ### With Maven

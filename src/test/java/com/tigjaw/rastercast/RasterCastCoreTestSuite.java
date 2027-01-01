@@ -20,6 +20,7 @@ public final class RasterCastCoreTestSuite {
         suites.put("RasterCastConversionTest", () -> new RasterCastConversionTest().runAll());
         suites.put("IconMipmapTest", () -> new IconMipmapTest().runAll());
         suites.put("IconLibraryWriterTest", () -> new IconLibraryWriterTest().runAll());
+        suites.put("PeResourceReaderTest", () -> new PeResourceReaderTest().runAll());
 
         int passed = 0;
         int failed = 0;
